@@ -83,10 +83,18 @@ let okLocal=local();
 const cola={};
 async function subir(id){
   if(!db||cola[id])return;cola[id]=1;
-  try{let a;do{const p=D.partes[id];a=p.act;await db.doc('partes/'+id).set({...JSON.parse(JSON.stringify(p)),filas:filasTexto(p)})}while(D.partes[id].act!==a);pend.delete(id)}
+  try{let a;do{const p=D.partes[id];a=p.act;await db.doc('partes/'+id).set({...JSON.parse(JSON.stringify(p)),filas:filasTexto(p)})}while(D.partes[id].act!==a);pend.delete(id);archiva()}
   catch(e){aviso=e.code==='quota_exceeded'?'La base de datos está llena.':'';setTimeout(()=>subir(id),20000)}
   cola[id]=0;estado();
 }
+/* Cada albarán firmado se guarda en PDF en la carpeta de Drive de la empresa. Si falla, se reintenta. */
+let archivando=0;
+async function archiva(){
+  if(!db?.pdf||archivando)return;archivando=1;let mal=0;
+  for(const p of cerrados()){const ts=p.firma.ts;if(D.pdfs?.[p.id]===ts||pend.has(p.id))continue;
+    try{const b=await pdf(p),d=await new Promise((ok,no)=>{const r=new FileReader;r.onload=()=>ok(r.result.split(',')[1]);r.onerror=no;r.readAsDataURL(b)});
+      await db.pdf({id:p.id,firma:ts,nombre:arch(p),pdf:d});(D.pdfs||={})[p.id]=ts;local()}catch{mal=1}}
+  archivando=0;if(mal)setTimeout(archiva,60000)}
 function guardar(p){p.act=Date.now();D.partes[p.id]=p;okLocal=local();pend.add(p.id);estado();subir(p.id)}
 const lista=()=>Object.values(D.partes).filter(p=>!p.borrado);
 const abiertos=()=>lista().filter(p=>p.estado==='abierto').sort((a,b)=>b.act-a.act);
@@ -285,12 +293,12 @@ const quieto=()=>['nuevo','firma'].includes(S.v)||S.ed!==null;
 /* Fuera de Claude, los partes van al script de Google de la empresa (window.GEX). */
 function google(G){
   const pide=async o=>{const r=await fetch(G.url,{method:'POST',headers:{'content-type':'text/plain;charset=utf-8'},body:JSON.stringify({...o,k:G.k})});const j=await r.json();if(j.error)throw Error(j.error);return j};
-  return{doc:k=>({set:p=>pide({que:'guardar',parte:p}),get:async()=>({data:()=>null})}),
+  return{pdf:o=>pide({que:'albaran',...o}),doc:k=>({set:p=>pide({que:'guardar',parte:p}),get:async()=>({data:()=>null})}),
     collection:()=>({onSnapshot(f){let ya=0;const lee=async()=>{if(ya)return;ya=1;try{const j=await pide({que:'leer'});f({metadata:{fromCache:false},docs:j.partes.map(p=>({id:p.id,data:()=>p}))})}catch{if(!db)setTimeout(lee,20000)}ya=0};
       lee();addEventListener('online',lee);document.addEventListener('visibilitychange',()=>document.hidden||lee())}})}}
 async function conecta(){const d=window.GEX?google(window.GEX):window.claude?.use?await claude.use('db'):null;if(!d)return;
   d.collection('partes').onSnapshot(s=>{let c=false;for(const x of s.docs){const r=JSON.parse(JSON.stringify(x.data())),l=D.partes[x.id];if(r&&Array.isArray(r.tramos)&&(!l||r.act>l.act)){r.id=x.id;D.partes[x.id]=r;c=true}}
-    if(!s.metadata.fromCache){db=d;const q=new Map(s.docs.map(x=>[x.id,x.data().act]));for(const id in D.partes)if(!(q.get(id)>=D.partes[id].act)){pend.add(id);subir(id)}}
+    if(!s.metadata.fromCache){db=d;const q=new Map(s.docs.map(x=>[x.id,x.data().act]));for(const id in D.partes)if(!(q.get(id)>=D.partes[id].act)){pend.add(id);subir(id)}archiva()}
     if(c){local();if(!quieto())pinta()}estado()},()=>{db=null;estado()});
   d.doc('config/clientes').get().then(s=>{const n=s.data()?.nombres;if(Array.isArray(n)){D.clientes=n.map(String);local();const l=$('cl');if(l)l.innerHTML=clientes().map(c=>`<option value="${esc(c)}">`).join('')}}).catch(()=>{})}
 function empieza(h){if(h?.S){S=h.S;trazos=h.t||[]}if(S.id&&!D.partes[S.id])S={v:'hoy',id:null,f:null,ed:null,g:null};pinta();conecta()}
